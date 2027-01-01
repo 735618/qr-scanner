@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Pemindai QR Code - Google Sheets</title>
     <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <script>
+        if (typeof Html5Qrcode === "undefined") {
+            document.write('<script src="https://cdn.jsdelivr.net/npm/html5-qrcode/html5-qrcode.min.js"><\/script>');
+        }
+    </script>
     <style>
         body {
             font-family: Arial, sans-serif;
@@ -40,6 +45,11 @@
             gap: 10px;
             margin-top: 8px;
         }
+        @media (max-width: 600px) {
+            .config-grid {
+                grid-template-columns: 1fr;
+            }
+        }
         input, select {
             width: 100%;
             padding: 8px;
@@ -49,17 +59,28 @@
             font-size: 13px;
         }
         #reader {
+            position: relative;
             width: 100%;
             min-height: 260px;
             margin-bottom: 14px;
             border-radius: 8px;
             overflow: hidden;
             background-color: #111827;
-            display: flex;
-            align-items: center;
-            justify-content: center;
+            display: block;
             color: #9ca3af;
             font-size: 14px;
+        }
+        #reader.scanning::after {
+            content: "";
+            position: absolute;
+            inset: 18%;
+            border: 2px solid #22c55e;
+            border-radius: 10px;
+            pointer-events: none;
+        }
+        .placeholder-msg {
+            padding: 90px 16px;
+            text-align: center;
         }
         .controls {
             display: flex;
@@ -91,6 +112,7 @@
             padding: 9px;
             text-align: left;
             font-size: 13px;
+            word-break: break-word;
         }
         th { background-color: #1e3a5f; color: white; }
         tr:nth-child(even) { background-color: #f9f9f9; }
@@ -128,7 +150,7 @@
         <button class="btn-clear" onclick="clearData()">Hapus Semua Data</button>
     </div>
 
-    <div id="reader">Kamera belum aktif. Klik "Aktifkan Kamera" untuk mulai memindai.</div>
+    <div id="reader"><div class="placeholder-msg">Kamera belum aktif. Klik "Aktifkan Kamera" untuk mulai memindai.</div></div>
     <div class="status" id="status-msg">Kamera dalam kondisi nonaktif.</div>
 
     <table>
@@ -176,7 +198,7 @@
     }
 
     async function saveToGoogleSheets(entry) {
-        const url = document.getElementById("webhook-input").value.trim();
+        const url = document.getElementById("webhook-input").value.trim() || DEFAULT_WEBHOOK;
         if (!url) return;
 
         try {
@@ -223,26 +245,34 @@
         const statusMsg = document.getElementById('status-msg');
         const readerEl = document.getElementById('reader');
 
+        if (typeof Html5Qrcode === "undefined") {
+            statusMsg.innerText = "Library QR gagal dimuat. Periksa koneksi internet atau blokir skrip.";
+            return;
+        }
+
         startBtn.disabled = true;
         statusMsg.innerText = "Meminta izin kamera...";
 
         if (!html5QrCode) html5QrCode = new Html5Qrcode("reader");
 
         try {
+            const qrSize = Math.max(180, Math.min(280, Math.floor((readerEl.clientWidth || 300) * 0.7)));
             await html5QrCode.start(
                 { facingMode: "environment" },
-                { fps: 10, qrbox: { width: 250, height: 250 } },
+                { fps: 15, qrbox: { width: qrSize, height: qrSize } },
                 onScanSuccess,
                 onScanFailure
             );
             isScanning = true;
+            readerEl.classList.add("scanning");
             stopBtn.disabled = false;
             statusMsg.innerText = "Kamera aktif. Arahkan ke QR Code.";
         } catch (err) {
             startBtn.disabled = false;
             stopBtn.disabled = true;
             isScanning = false;
-            readerEl.innerText = 'Gagal mengaktifkan kamera. Gunakan HTTPS atau localhost dan izinkan kamera.';
+            readerEl.classList.remove("scanning");
+            readerEl.innerHTML = '<div class="placeholder-msg">Gagal mengaktifkan kamera. Gunakan HTTPS atau localhost dan izinkan kamera.</div>';
             statusMsg.innerText = `Error kamera: ${err}`;
         }
     }
@@ -259,8 +289,9 @@
             await html5QrCode.stop();
             await html5QrCode.clear();
             isScanning = false;
+            readerEl.classList.remove("scanning");
             startBtn.disabled = false;
-            readerEl.innerText = 'Kamera dimatikan.';
+            readerEl.innerHTML = '<div class="placeholder-msg">Kamera dimatikan.</div>';
             statusMsg.innerText = "Kamera dalam kondisi nonaktif.";
         } catch (err) {
             stopBtn.disabled = false;
