@@ -81,6 +81,9 @@
         #reader.scan-flash {
             box-shadow: 0 0 0 4px #22c55e;
         }
+        #reader.dup-flash {
+            box-shadow: 0 0 0 4px #dc2626;
+        }
         .placeholder-msg {
             padding: 90px 16px;
             text-align: center;
@@ -145,6 +148,10 @@
             color: #475569;
             margin-bottom: 10px;
         }
+        .status.dup {
+            color: #b91c1c;
+            font-weight: bold;
+        }
     </style>
 </head>
 <body>
@@ -167,7 +174,8 @@
         <div class="feedback-row">
             <label><input id="sound-toggle" type="checkbox" checked onchange="saveConfig()"> Bunyi "blit" saat scan</label>
             <label><input id="vibrate-toggle" type="checkbox" checked onchange="saveConfig()"> Getar saat scan</label>
-            <label><input id="dedup-toggle" type="checkbox" checked onchange="saveConfig()"> Hindari duplikat di sesi ini</label>
+            <label><input id="dedup-toggle" type="checkbox" checked onchange="saveConfig()"> Tolak scan duplikat</label>
+            <label><input id="dedup-cat-toggle" type="checkbox" onchange="saveConfig()"> Sertakan kategori saat cek duplikat</label>
         </div>
         <button type="button" class="btn-reset" onclick="resetConfig()">Reset URL ke Terbaru</button>
     </div>
@@ -200,12 +208,12 @@
     const DEFAULT_WEBHOOK = "https://script.google.com/macros/s/AKfycbxPPplaNBpY7NJ8LwfOJdrOFuDiF7qaxDxM-Hq5b5rXc9FsJSTJCjvXLEEfY7dU9XgR/exec";
     let counter = 1;
     let scanData = [];
+    let seenCodes = new Set();
     let seenKeys = new Set();
-    let lastScanned = "";
-    let lastScanTime = 0;
     let html5QrCode = null;
     let isScanning = false;
     let audioCtx = null;
+    let isProcessingScan = false;
 
     function loadConfig() {
         const savedUrl = localStorage.getItem("qr_webhook_url");
@@ -213,11 +221,13 @@
         const savedSound = localStorage.getItem("qr_sound_enabled");
         const savedVibrate = localStorage.getItem("qr_vibrate_enabled");
         const savedDedup = localStorage.getItem("qr_dedup_enabled");
+        const savedDedupCat = localStorage.getItem("qr_dedup_cat_enabled");
         if (savedUrl) document.getElementById("webhook-input").value = savedUrl;
         if (savedCat) document.getElementById("kategori-input").value = savedCat;
         if (savedSound !== null) document.getElementById("sound-toggle").checked = savedSound === "true";
         if (savedVibrate !== null) document.getElementById("vibrate-toggle").checked = savedVibrate === "true";
         if (savedDedup !== null) document.getElementById("dedup-toggle").checked = savedDedup === "true";
+        if (savedDedupCat !== null) document.getElementById("dedup-cat-toggle").checked = savedDedupCat === "true";
     }
 
     function saveConfig() {
@@ -226,6 +236,7 @@
         localStorage.setItem("qr_sound_enabled", String(document.getElementById("sound-toggle").checked));
         localStorage.setItem("qr_vibrate_enabled", String(document.getElementById("vibrate-toggle").checked));
         localStorage.setItem("qr_dedup_enabled", String(document.getElementById("dedup-toggle").checked));
+        localStorage.setItem("qr_dedup_cat_enabled", String(document.getElementById("dedup-cat-toggle").checked));
     }
 
     function resetConfig() {
@@ -233,10 +244,16 @@
         localStorage.removeItem("qr_kategori");
         document.getElementById("webhook-input").value = DEFAULT_WEBHOOK;
         document.getElementById("kategori-input").value = "Inventaris";
-        document.getElementById("status-msg").innerText = "URL webhook direset ke deployment terbaru.";
+        setStatus("URL webhook direset ke deployment terbaru.", false);
     }
 
-    function playBeep() {
+    function setStatus(text, isDup) {
+        const el = document.getElementById("status-msg");
+        el.innerText = text;
+        el.classList.toggle("dup", Boolean(isDup));
+    }
+
+    function playTone(startFreq, endFreq, durationSec, volume) {
         if (!document.getElementById("sound-toggle").checked) return;
         try {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -247,31 +264,41 @@
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             osc.type = "sine";
-            osc.frequency.setValueAtTime(1050, audioCtx.currentTime);
-            osc.frequency.exponentialRampToValueAtTime(1450, audioCtx.currentTime + 0.08);
+            osc.frequency.setValueAtTime(startFreq, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(endFreq, audioCtx.currentTime + durationSec * 0.7);
 
-            gain.gain.setValueAtTime(0.22, audioCtx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.14);
+            gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + durationSec);
 
             osc.connect(gain);
             gain.connect(audioCtx.destination);
             osc.start();
-            osc.stop(audioCtx.currentTime + 0.15);
+            osc.stop(audioCtx.currentTime + durationSec + 0.01);
         } catch (_) {}
     }
 
-    function triggerScanFeedback() {
-        playBeep();
-
+    function triggerSuccessFeedback() {
+        playTone(1050, 1450, 0.14, 0.22);
         if (document.getElementById("vibrate-toggle").checked) {
             try {
                 if (navigator.vibrate) navigator.vibrate(120);
             } catch (_) {}
         }
-
         const readerEl = document.getElementById("reader");
         readerEl.classList.add("scan-flash");
         setTimeout(() => readerEl.classList.remove("scan-flash"), 220);
+    }
+
+    function triggerRejectFeedback() {
+        playTone(360, 220, 0.18, 0.18);
+        if (document.getElementById("vibrate-toggle").checked) {
+            try {
+                if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+            } catch (_) {}
+        }
+        const readerEl = document.getElementById("reader");
+        readerEl.classList.add("dup-flash");
+        setTimeout(() => readerEl.classList.remove("dup-flash"), 280);
     }
 
     function getFormattedDate() {
@@ -302,18 +329,16 @@
                 })
             });
             entry.sentToSheets = true;
-            document.getElementById('status-msg').innerText = `Terkirim ke Sheets: ${entry.hasil}`;
+            setStatus(`Terkirim ke Sheets: ${entry.hasil}`, false);
             return true;
         } catch (err) {
-            document.getElementById('status-msg').innerText = `Gagal kirim ke Sheets: ${err}`;
+            setStatus(`Gagal kirim ke Sheets: ${err}`, true);
             return false;
         }
     }
 
     async function sendAllToGoogleSheets() {
         const btn = document.getElementById("btn-send-sheets");
-        const statusMsg = document.getElementById("status-msg");
-
         const pending = scanData.filter(item => !item.sentToSheets);
         if (pending.length === 0) {
             alert(scanData.length === 0
@@ -326,34 +351,43 @@
         let sentCount = 0;
 
         for (let i = 0; i < pending.length; i++) {
-            statusMsg.innerText = `Mengirim data baru ${i + 1} dari ${pending.length} ke Google Sheets...`;
+            setStatus(`Mengirim data baru ${i + 1} dari ${pending.length} ke Google Sheets...`, false);
             const ok = await saveToGoogleSheets(pending[i]);
             if (ok) sentCount++;
         }
 
-        statusMsg.innerText = `Selesai: ${sentCount}/${pending.length} data baru dikirim ke Google Sheets.`;
+        setStatus(`Selesai: ${sentCount}/${pending.length} data baru dikirim ke Google Sheets.`, false);
         btn.disabled = false;
     }
 
     function onScanSuccess(decodedText) {
+        if (isProcessingScan) return;
+        isProcessingScan = true;
+        setTimeout(() => { isProcessingScan = false; }, 600);
+
         const cleanText = String(decodedText).trim();
-        const nowTime = Date.now();
-        if (cleanText === lastScanned && (nowTime - lastScanTime) < 2000) return;
+        if (!cleanText) return;
 
         const kategori = document.getElementById("kategori-input").value.trim() || "Umum";
         const dedupEnabled = document.getElementById("dedup-toggle").checked;
-        const dedupKey = `${kategori}||${cleanText}`;
+        const includeCat = document.getElementById("dedup-cat-toggle").checked;
 
-        if (dedupEnabled && seenKeys.has(dedupKey)) {
-            document.getElementById('status-msg').innerText = `Duplikat diabaikan: ${cleanText}`;
-            return;
+        if (dedupEnabled) {
+            const isDup = includeCat
+                ? seenKeys.has(`${kategori}||${cleanText}`)
+                : seenCodes.has(cleanText);
+
+            if (isDup) {
+                triggerRejectFeedback();
+                setStatus(`Scan ditolak (duplikat): ${cleanText}`, true);
+                return;
+            }
         }
 
-        lastScanned = cleanText;
-        lastScanTime = nowTime;
-        seenKeys.add(dedupKey);
+        seenCodes.add(cleanText);
+        seenKeys.add(`${kategori}||${cleanText}`);
 
-        triggerScanFeedback();
+        triggerSuccessFeedback();
 
         const entry = {
             no: counter,
@@ -376,16 +410,15 @@
         if (isScanning) return;
         const startBtn = document.getElementById('btn-start-camera');
         const stopBtn = document.getElementById('btn-stop-camera');
-        const statusMsg = document.getElementById('status-msg');
         const readerEl = document.getElementById('reader');
 
         if (typeof Html5Qrcode === "undefined") {
-            statusMsg.innerText = "Library QR gagal dimuat. Periksa koneksi internet atau blokir skrip.";
+            setStatus("Library QR gagal dimuat. Periksa koneksi internet atau blokir skrip.", true);
             return;
         }
 
         startBtn.disabled = true;
-        statusMsg.innerText = "Meminta izin kamera...";
+        setStatus("Meminta izin kamera...", false);
 
         try {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -408,14 +441,14 @@
             isScanning = true;
             readerEl.classList.add("scanning");
             stopBtn.disabled = false;
-            statusMsg.innerText = "Kamera aktif. Arahkan ke QR Code.";
+            setStatus("Kamera aktif. Arahkan ke QR Code.", false);
         } catch (err) {
             startBtn.disabled = false;
             stopBtn.disabled = true;
             isScanning = false;
             readerEl.classList.remove("scanning");
             readerEl.innerHTML = '<div class="placeholder-msg">Gagal mengaktifkan kamera. Gunakan HTTPS atau localhost dan izinkan kamera.</div>';
-            statusMsg.innerText = `Error kamera: ${err}`;
+            setStatus(`Error kamera: ${err}`, true);
         }
     }
 
@@ -423,7 +456,6 @@
         if (!html5QrCode || !isScanning) return;
         const startBtn = document.getElementById('btn-start-camera');
         const stopBtn = document.getElementById('btn-stop-camera');
-        const statusMsg = document.getElementById('status-msg');
         const readerEl = document.getElementById('reader');
 
         stopBtn.disabled = true;
@@ -434,10 +466,10 @@
             readerEl.classList.remove("scanning");
             startBtn.disabled = false;
             readerEl.innerHTML = '<div class="placeholder-msg">Kamera dimatikan.</div>';
-            statusMsg.innerText = "Kamera dalam kondisi nonaktif.";
+            setStatus("Kamera dalam kondisi nonaktif.", false);
         } catch (err) {
             stopBtn.disabled = false;
-            statusMsg.innerText = `Gagal mematikan kamera: ${err}`;
+            setStatus(`Gagal mematikan kamera: ${err}`, true);
         }
     }
 
@@ -456,11 +488,11 @@
     function clearData() {
         if (confirm("Yakin ingin menghapus semua hasil pemindaian di layar?")) {
             scanData = [];
+            seenCodes.clear();
             seenKeys.clear();
             counter = 1;
-            lastScanned = "";
             document.getElementById('result-body').innerHTML = "";
-            document.getElementById('status-msg').innerText = "Data layar dibersihkan.";
+            setStatus("Data layar dibersihkan.", false);
         }
     }
 
