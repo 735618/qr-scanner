@@ -78,6 +78,9 @@
             border-radius: 10px;
             pointer-events: none;
         }
+        #reader.scan-flash {
+            box-shadow: 0 0 0 4px #22c55e;
+        }
         .placeholder-msg {
             padding: 90px 16px;
             text-align: center;
@@ -104,6 +107,23 @@
         .btn-export { background-color: #16a34a; color: white; }
         .btn-clear { background-color: #dc2626; color: white; }
         .btn-reset { background-color: #d97706; color: white; font-size: 12px; padding: 6px 10px; margin-top: 8px; }
+        .feedback-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-top: 10px;
+            font-size: 13px;
+        }
+        .feedback-row label {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            cursor: pointer;
+        }
+        .feedback-row input[type="checkbox"] {
+            width: auto;
+            margin: 0;
+        }
         table {
             width: 100%;
             border-collapse: collapse;
@@ -143,6 +163,10 @@
                 <input id="webhook-input" type="text" value="https://script.google.com/macros/s/AKfycbxPPplaNBpY7NJ8LwfOJdrOFuDiF7qaxDxM-Hq5b5rXc9FsJSTJCjvXLEEfY7dU9XgR/exec" onchange="saveConfig()">
             </div>
         </div>
+        <div class="feedback-row">
+            <label><input id="sound-toggle" type="checkbox" checked onchange="saveConfig()"> Bunyi "blit" saat scan</label>
+            <label><input id="vibrate-toggle" type="checkbox" checked onchange="saveConfig()"> Getar saat scan</label>
+        </div>
         <button type="button" class="btn-reset" onclick="resetConfig()">Reset URL ke Terbaru</button>
     </div>
 
@@ -178,17 +202,24 @@
     let lastScanTime = 0;
     let html5QrCode = null;
     let isScanning = false;
+    let audioCtx = null;
 
     function loadConfig() {
         const savedUrl = localStorage.getItem("qr_webhook_url");
         const savedCat = localStorage.getItem("qr_kategori");
+        const savedSound = localStorage.getItem("qr_sound_enabled");
+        const savedVibrate = localStorage.getItem("qr_vibrate_enabled");
         if (savedUrl) document.getElementById("webhook-input").value = savedUrl;
         if (savedCat) document.getElementById("kategori-input").value = savedCat;
+        if (savedSound !== null) document.getElementById("sound-toggle").checked = savedSound === "true";
+        if (savedVibrate !== null) document.getElementById("vibrate-toggle").checked = savedVibrate === "true";
     }
 
     function saveConfig() {
         localStorage.setItem("qr_webhook_url", document.getElementById("webhook-input").value.trim());
         localStorage.setItem("qr_kategori", document.getElementById("kategori-input").value.trim());
+        localStorage.setItem("qr_sound_enabled", String(document.getElementById("sound-toggle").checked));
+        localStorage.setItem("qr_vibrate_enabled", String(document.getElementById("vibrate-toggle").checked));
     }
 
     function resetConfig() {
@@ -197,6 +228,44 @@
         document.getElementById("webhook-input").value = DEFAULT_WEBHOOK;
         document.getElementById("kategori-input").value = "Inventaris";
         document.getElementById("status-msg").innerText = "URL webhook direset ke deployment terbaru.";
+    }
+
+    function playBeep() {
+        if (!document.getElementById("sound-toggle").checked) return;
+        try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) return;
+            if (!audioCtx) audioCtx = new AudioContextClass();
+            if (audioCtx.state === "suspended") audioCtx.resume();
+
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(1050, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1450, audioCtx.currentTime + 0.08);
+
+            gain.gain.setValueAtTime(0.22, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.14);
+
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.15);
+        } catch (_) {}
+    }
+
+    function triggerScanFeedback() {
+        playBeep();
+
+        if (document.getElementById("vibrate-toggle").checked) {
+            try {
+                if (navigator.vibrate) navigator.vibrate(120);
+            } catch (_) {}
+        }
+
+        const readerEl = document.getElementById("reader");
+        readerEl.classList.add("scan-flash");
+        setTimeout(() => readerEl.classList.remove("scan-flash"), 220);
     }
 
     function getFormattedDate() {
@@ -257,6 +326,8 @@
         lastScanned = decodedText;
         lastScanTime = nowTime;
 
+        triggerScanFeedback();
+
         const kategori = document.getElementById("kategori-input").value.trim() || "Umum";
         const entry = {
             no: counter,
@@ -288,6 +359,14 @@
 
         startBtn.disabled = true;
         statusMsg.innerText = "Meminta izin kamera...";
+
+        try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (AudioContextClass) {
+                if (!audioCtx) audioCtx = new AudioContextClass();
+                if (audioCtx.state === "suspended") await audioCtx.resume();
+            }
+        } catch (_) {}
 
         if (!html5QrCode) html5QrCode = new Html5Qrcode("reader");
 
