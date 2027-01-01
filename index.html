@@ -206,6 +206,8 @@
 
 <script>
     const DEFAULT_WEBHOOK = "https://script.google.com/macros/s/AKfycbxPPplaNBpY7NJ8LwfOJdrOFuDiF7qaxDxM-Hq5b5rXc9FsJSTJCjvXLEEfY7dU9XgR/exec";
+    const STORAGE_SEEN_KEY = "qr_seen_codes_v1";
+
     let counter = 1;
     let scanData = [];
     let seenCodes = new Set();
@@ -214,6 +216,29 @@
     let isScanning = false;
     let audioCtx = null;
     let isProcessingScan = false;
+
+    function loadSeenStorage() {
+        try {
+            const raw = localStorage.getItem(STORAGE_SEEN_KEY);
+            const arr = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(arr)) {
+                arr.forEach(item => {
+                    if (item && item.code) seenCodes.add(String(item.code));
+                    if (item && item.key) seenKeys.add(String(item.key));
+                });
+            }
+        } catch (_) {}
+    }
+
+    function saveSeenStorage() {
+        try {
+            const list = Array.from(seenKeys).map(key => {
+                const parts = key.split("||");
+                return { key, code: parts.slice(1).join("||") };
+            });
+            localStorage.setItem(STORAGE_SEEN_KEY, JSON.stringify(list));
+        } catch (_) {}
+    }
 
     function loadConfig() {
         const savedUrl = localStorage.getItem("qr_webhook_url");
@@ -228,6 +253,7 @@
         if (savedVibrate !== null) document.getElementById("vibrate-toggle").checked = savedVibrate === "true";
         if (savedDedup !== null) document.getElementById("dedup-toggle").checked = savedDedup === "true";
         if (savedDedupCat !== null) document.getElementById("dedup-cat-toggle").checked = savedDedupCat === "true";
+        loadSeenStorage();
     }
 
     function saveConfig() {
@@ -371,21 +397,20 @@
         const kategori = document.getElementById("kategori-input").value.trim() || "Umum";
         const dedupEnabled = document.getElementById("dedup-toggle").checked;
         const includeCat = document.getElementById("dedup-cat-toggle").checked;
+        const fullKey = `${kategori}||${cleanText}`;
 
         if (dedupEnabled) {
-            const isDup = includeCat
-                ? seenKeys.has(`${kategori}||${cleanText}`)
-                : seenCodes.has(cleanText);
-
+            const isDup = includeCat ? seenKeys.has(fullKey) : seenCodes.has(cleanText);
             if (isDup) {
                 triggerRejectFeedback();
-                setStatus(`Scan ditolak (duplikat): ${cleanText}`, true);
+                setStatus(`Scan ditolak (sudah ada): ${cleanText}`, true);
                 return;
             }
         }
 
         seenCodes.add(cleanText);
-        seenKeys.add(`${kategori}||${cleanText}`);
+        seenKeys.add(fullKey);
+        saveSeenStorage();
 
         triggerSuccessFeedback();
 
@@ -486,13 +511,14 @@
     }
 
     function clearData() {
-        if (confirm("Yakin ingin menghapus semua hasil pemindaian di layar?")) {
+        if (confirm("Yakin ingin menghapus semua hasil pemindaian di layar dan riwayat anti-duplikat?")) {
             scanData = [];
             seenCodes.clear();
             seenKeys.clear();
+            localStorage.removeItem(STORAGE_SEEN_KEY);
             counter = 1;
             document.getElementById('result-body').innerHTML = "";
-            setStatus("Data layar dibersihkan.", false);
+            setStatus("Data layar dan riwayat anti-duplikat dibersihkan.", false);
         }
     }
 
