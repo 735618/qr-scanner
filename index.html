@@ -113,6 +113,7 @@
             gap: 14px;
             margin-top: 10px;
             font-size: 13px;
+            align-items: center;
         }
         .feedback-row label {
             display: inline-flex;
@@ -166,6 +167,7 @@
         <div class="feedback-row">
             <label><input id="sound-toggle" type="checkbox" checked onchange="saveConfig()"> Bunyi "blit" saat scan</label>
             <label><input id="vibrate-toggle" type="checkbox" checked onchange="saveConfig()"> Getar saat scan</label>
+            <label><input id="dedup-toggle" type="checkbox" checked onchange="saveConfig()"> Hindari duplikat di sesi ini</label>
         </div>
         <button type="button" class="btn-reset" onclick="resetConfig()">Reset URL ke Terbaru</button>
     </div>
@@ -198,6 +200,7 @@
     const DEFAULT_WEBHOOK = "https://script.google.com/macros/s/AKfycbxPPplaNBpY7NJ8LwfOJdrOFuDiF7qaxDxM-Hq5b5rXc9FsJSTJCjvXLEEfY7dU9XgR/exec";
     let counter = 1;
     let scanData = [];
+    let seenKeys = new Set();
     let lastScanned = "";
     let lastScanTime = 0;
     let html5QrCode = null;
@@ -209,10 +212,12 @@
         const savedCat = localStorage.getItem("qr_kategori");
         const savedSound = localStorage.getItem("qr_sound_enabled");
         const savedVibrate = localStorage.getItem("qr_vibrate_enabled");
+        const savedDedup = localStorage.getItem("qr_dedup_enabled");
         if (savedUrl) document.getElementById("webhook-input").value = savedUrl;
         if (savedCat) document.getElementById("kategori-input").value = savedCat;
         if (savedSound !== null) document.getElementById("sound-toggle").checked = savedSound === "true";
         if (savedVibrate !== null) document.getElementById("vibrate-toggle").checked = savedVibrate === "true";
+        if (savedDedup !== null) document.getElementById("dedup-toggle").checked = savedDedup === "true";
     }
 
     function saveConfig() {
@@ -220,6 +225,7 @@
         localStorage.setItem("qr_kategori", document.getElementById("kategori-input").value.trim());
         localStorage.setItem("qr_sound_enabled", String(document.getElementById("sound-toggle").checked));
         localStorage.setItem("qr_vibrate_enabled", String(document.getElementById("vibrate-toggle").checked));
+        localStorage.setItem("qr_dedup_enabled", String(document.getElementById("dedup-toggle").checked));
     }
 
     function resetConfig() {
@@ -287,8 +293,15 @@
                 method: "POST",
                 mode: "no-cors",
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify(entry)
+                body: JSON.stringify({
+                    no: entry.no,
+                    waktu: entry.waktu,
+                    hasil: entry.hasil,
+                    kategori: entry.kategori,
+                    status: entry.status
+                })
             });
+            entry.sentToSheets = true;
             document.getElementById('status-msg').innerText = `Terkirim ke Sheets: ${entry.hasil}`;
             return true;
         } catch (err) {
@@ -301,40 +314,54 @@
         const btn = document.getElementById("btn-send-sheets");
         const statusMsg = document.getElementById("status-msg");
 
-        if (scanData.length === 0) {
-            alert("Belum ada data hasil scan untuk dikirim ke Google Sheets.");
+        const pending = scanData.filter(item => !item.sentToSheets);
+        if (pending.length === 0) {
+            alert(scanData.length === 0
+                ? "Belum ada data hasil scan untuk dikirim ke Google Sheets."
+                : "Semua data di sesi ini sudah terkirim (tidak ada duplikat yang dikirim ulang).");
             return;
         }
 
         btn.disabled = true;
         let sentCount = 0;
 
-        for (let i = 0; i < scanData.length; i++) {
-            statusMsg.innerText = `Mengirim data ${i + 1} dari ${scanData.length} ke Google Sheets...`;
-            const ok = await saveToGoogleSheets(scanData[i]);
+        for (let i = 0; i < pending.length; i++) {
+            statusMsg.innerText = `Mengirim data baru ${i + 1} dari ${pending.length} ke Google Sheets...`;
+            const ok = await saveToGoogleSheets(pending[i]);
             if (ok) sentCount++;
         }
 
-        statusMsg.innerText = `Selesai: ${sentCount}/${scanData.length} data dikirim ke Google Sheets.`;
+        statusMsg.innerText = `Selesai: ${sentCount}/${pending.length} data baru dikirim ke Google Sheets.`;
         btn.disabled = false;
     }
 
     function onScanSuccess(decodedText) {
+        const cleanText = String(decodedText).trim();
         const nowTime = Date.now();
-        if (decodedText === lastScanned && (nowTime - lastScanTime) < 2000) return;
+        if (cleanText === lastScanned && (nowTime - lastScanTime) < 2000) return;
 
-        lastScanned = decodedText;
+        const kategori = document.getElementById("kategori-input").value.trim() || "Umum";
+        const dedupEnabled = document.getElementById("dedup-toggle").checked;
+        const dedupKey = `${kategori}||${cleanText}`;
+
+        if (dedupEnabled && seenKeys.has(dedupKey)) {
+            document.getElementById('status-msg').innerText = `Duplikat diabaikan: ${cleanText}`;
+            return;
+        }
+
+        lastScanned = cleanText;
         lastScanTime = nowTime;
+        seenKeys.add(dedupKey);
 
         triggerScanFeedback();
 
-        const kategori = document.getElementById("kategori-input").value.trim() || "Umum";
         const entry = {
             no: counter,
             waktu: getFormattedDate(),
-            hasil: decodedText,
+            hasil: cleanText,
             kategori: kategori,
-            status: "OK"
+            status: "OK",
+            sentToSheets: false
         };
 
         scanData.push(entry);
@@ -429,6 +456,7 @@
     function clearData() {
         if (confirm("Yakin ingin menghapus semua hasil pemindaian di layar?")) {
             scanData = [];
+            seenKeys.clear();
             counter = 1;
             lastScanned = "";
             document.getElementById('result-body').innerHTML = "";
